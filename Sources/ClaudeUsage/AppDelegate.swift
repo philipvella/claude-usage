@@ -143,8 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         let window = selectedWindow ?? allWindows.first
         if let window, let amount = window.amountText {
-            // Money rows show the amount; the balance row also gets a pie
-            // derived from how much of the last 30 days' credit was used.
+            // Money rows show the amount; DeepSeek rows also get a pie derived
+            // from how much of the last 30 days' credit was used.
             button.image = window.piePercent.map { PieIcon.image(percent: $0) } ?? Self.amountIcon
             button.title = " \(amount)"
             if let percent = window.piePercent.map({ Int($0.rounded()) }) {

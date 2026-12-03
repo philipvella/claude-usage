@@ -1,6 +1,6 @@
 # Claude + Codex + DeepSeek Usage – macOS Menu Bar App
 
-A lightweight native macOS menu bar app that shows your **Claude**, **ChatGPT / Codex** and **DeepSeek** account usage in one place. Claude and Codex draw their plan limits as a pie chart with a percentage. DeepSeek has no quota windows, so it shows the prepaid balance and spend instead, and its balance row gets a pie derived from the last 30 days' spend. It refreshes automatically every 5 minutes.
+A lightweight native macOS menu bar app that shows your **Claude**, **ChatGPT / Codex** and **DeepSeek** account usage in one place. Claude and Codex draw their plan limits as a pie chart with a percentage. DeepSeek has no quota windows, so it shows the prepaid balance and spend instead, and its rows get a pie derived from the last 30 days' spend. It refreshes automatically every 5 minutes.
 
 ```
   ◔ 42%      ← the pie fills clockwise from 0% to 100%
@@ -12,7 +12,7 @@ Written in Swift with AppKit and WebKit. No Electron and no third-party dependen
 
 ## Features
 
-- **Menu bar pie chart**: fills from 0 to 100% of the selected usage limit, with the percentage next to it. For DeepSeek, the balance row shows a pie plus the balance, filled by the share of the last 30 days' credit used.
+- **Menu bar pie chart**: fills from 0 to 100% of the selected usage limit, with the percentage next to it. For DeepSeek, the balance and spend rows show a pie plus the selected amount, filled by the share of the last 30 days' credit used.
 - **Three accounts in one menu**: Claude (5-hour, weekly, model-specific limits), ChatGPT / Codex (5-hour, weekly, and any extra limits the plan exposes) and DeepSeek (credit balance, spend today, spend over the last 30 days). Claude and Codex rows show when the window resets.
 - **Colour warnings**: the pie follows the light/dark menu bar normally, turns **orange at 80%** and **red at 95%**.
 - **Auto refresh**: every 5 minutes, and again when your Mac wakes from sleep.
@@ -81,7 +81,7 @@ BUNDLE_ID=com.yourname.ClaudeUsage ./build.sh install
 
 1. **First launch:** a window opens on the claude.ai login page. Sign in as you normally would. The window closes by itself once sign-in succeeds.
 2. To add ChatGPT / Codex or DeepSeek, open the menu and choose **Sign In to ChatGPT / Codex…** or **Sign In to DeepSeek…**. Sign in on the provider's page; the window closes by itself once the session is established.
-3. The selected figure appears in the menu bar — a pie and percentage for Claude/Codex, or a pie and the balance for DeepSeek. Click the icon to open the menu:
+3. The selected figure appears in the menu bar — a pie and percentage for Claude/Codex, or a pie and the selected amount for DeepSeek. Click the icon to open the menu:
 
 | Menu item | What it does |
 |---|---|
@@ -97,7 +97,7 @@ BUNDLE_ID=com.yourname.ClaudeUsage ./build.sh install
 
 ### What the DeepSeek pie means
 
-DeepSeek doesn't publish a quota, so there is no real percentage to read. The balance row's pie estimates how much of the last 30 days' credit you've used:
+DeepSeek doesn't publish a quota, so there is no real percentage to read. The DeepSeek rows' pie estimates how much of the last 30 days' credit you've used:
 
 ```
 30-day spend ÷ (30-day spend + current balance)
@@ -145,7 +145,7 @@ DeepSeek
 - Sign-in uses each provider's own login page in a `WKWebView`. The session cookies stay in the app's own WebKit data store on your Mac. DeepSeek keeps its Platform session in `localStorage` instead of a cookie; the app reads that token from the same web data store and holds it in memory only.
 - Claude usage comes from `https://claude.ai/api/organizations/{org}/usage`, the same endpoint the claude.ai **Settings → Usage** page uses. The parser handles any field with a `utilization` value, so new limit types show up automatically.
 - Codex usage comes from ChatGPT's internal `GET /backend-api/wham/usage` endpoint. The ChatGPT web session cookie is exchanged for a short-lived bearer token via `/api/auth/session`, then the token is sent to that endpoint. The response's window duration determines the label (5-hour, daily, weekly, monthly), so it adapts to Plus/Pro plan differences.
-- DeepSeek usage comes from the Platform dashboard's private endpoints: `get_user_summary` for the prepaid/granted wallet balances, and `usage/by_api_key/{amount,cost}` for token and cost buckets. DeepSeek does not publish a quota window, so there is no real percentage or reset time. The balance row draws a derived pie from 30-day spend and the remaining balance (see above), while the menu bar still shows the balance or selected spend row as money.
+- DeepSeek usage comes from the Platform dashboard's private endpoints: `get_user_summary` for the prepaid/granted wallet balances, and `usage/by_api_key/{amount,cost}` for token and cost buckets. DeepSeek does not publish a quota window, so there is no real percentage or reset time. The DeepSeek rows draw a derived pie from 30-day spend and the remaining balance (see above), while each row still shows its balance or spend as money.
 - None of these endpoints is a documented public API. They are the same private endpoints the web apps use and may change without notice.
 
 ### Project structure
