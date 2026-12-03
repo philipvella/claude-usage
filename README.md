@@ -1,6 +1,6 @@
-# Claude + Codex Usage – macOS Menu Bar App
+# Claude + Codex + DeepSeek Usage – macOS Menu Bar App
 
-A lightweight native macOS menu bar app that shows your **Claude** and **ChatGPT / Codex** plan usage as a pie chart with a percentage. It refreshes automatically every 5 minutes.
+A lightweight native macOS menu bar app that shows your **Claude**, **ChatGPT / Codex** and **DeepSeek** account usage in one place. Claude and Codex draw their plan limits as a pie chart with a percentage; DeepSeek has no quota windows, so it shows the prepaid balance and spend instead. It refreshes automatically every 5 minutes.
 
 ```
   ◔ 42%      ← the pie fills clockwise from 0% to 100%
@@ -13,12 +13,12 @@ Written in Swift with AppKit and WebKit. No Electron and no third-party dependen
 ## Features
 
 - **Menu bar pie chart**: fills from 0 to 100% of the selected usage limit, with the percentage next to it.
-- **Two accounts in one menu**: Claude (5-hour, weekly, model-specific limits) and ChatGPT / Codex (5-hour, weekly, and any extra limits the plan exposes), each with its reset time.
+- **Three accounts in one menu**: Claude (5-hour, weekly, model-specific limits), ChatGPT / Codex (5-hour, weekly, and any extra limits the plan exposes) and DeepSeek (credit balance, spend today, spend over the last 30 days). Claude and Codex rows show when the window resets.
 - **Colour warnings**: the pie follows the light/dark menu bar normally, turns **orange at 80%** and **red at 95%**.
 - **Auto refresh**: every 5 minutes, and again when your Mac wakes from sleep.
-- **Choose what the menu bar shows**: pick any limit from either provider.
+- **Choose what the menu bar shows**: pick any row from any provider.
 - **Web sign-in**: sign in once per provider in a built-in browser window and you stay signed in.
-- **No API keys**: Codex usage is read through the same ChatGPT web session the website uses.
+- **No API keys**: Codex usage is read through the same ChatGPT web session the website uses, and DeepSeek through the Platform web session.
 - **Launch at Login** toggle.
 - **Menu bar only**: no Dock icon.
 
@@ -26,9 +26,9 @@ Written in Swift with AppKit and WebKit. No Electron and no third-party dependen
 
 - macOS 13 (Ventura) or later
 - Xcode or the Xcode Command Line Tools (Swift 5.9+), needed to build
-- A claude.ai account and/or a ChatGPT account with Codex access (Plus, Pro, Business, Edu, Enterprise…)
+- A claude.ai account and/or a ChatGPT account with Codex access (Plus, Pro, Business, Edu, Enterprise…), and/or a DeepSeek Platform account
 
-You do **not** need the Codex CLI installed, and you do not need an OpenAI API key.
+You do **not** need the Codex CLI installed, and you do not need an OpenAI or DeepSeek API key.
 
 ## Install and update
 
@@ -56,7 +56,7 @@ Both commands keep your configuration as long as you keep the same bundle identi
 | What | Where |
 |---|---|
 | Menu bar selection, cached Claude org id | `~/Library/Preferences/<bundle-id>.plist` |
-| Claude and ChatGPT sign-in sessions | `~/Library/WebKit/<bundle-id>/WebsiteData` |
+| Claude, ChatGPT and DeepSeek sign-in sessions | `~/Library/WebKit/<bundle-id>/WebsiteData` |
 | Launch at Login registration | Registered by macOS against the bundle id |
 
 Only **Sign Out** in the app deletes the saved sessions.
@@ -80,18 +80,19 @@ BUNDLE_ID=com.yourname.ClaudeUsage ./build.sh install
 ## Usage
 
 1. **First launch:** a window opens on the claude.ai login page. Sign in as you normally would. The window closes by itself once sign-in succeeds.
-2. To add ChatGPT / Codex, open the menu and choose **Sign In to ChatGPT / Codex…**. Sign in on the ChatGPT page; the window closes once the session cookie is set.
-3. The pie and percentage appear in the menu bar. Click the icon to open the menu:
+2. To add ChatGPT / Codex or DeepSeek, open the menu and choose **Sign In to ChatGPT / Codex…** or **Sign In to DeepSeek…**. Sign in on the provider's page; the window closes by itself once the session is established.
+3. The selected figure appears in the menu bar — a pie and percentage for Claude/Codex, a balance for DeepSeek. Click the icon to open the menu:
 
 | Menu item | What it does |
 |---|---|
-| *Usage rows* | Each provider's limits, % used and when they reset |
+| *Usage rows* | Each provider's limits, % used and reset time — or, for DeepSeek, balance and spend |
 | **Refresh Now** (⌘R) | Fetch usage immediately |
 | **Open Claude Usage on claude.ai** | Opens the official Claude usage page |
 | **Open Codex Usage on chatgpt.com** | Opens the official Codex usage page |
-| **Show in Menu Bar ›** | Pick which limit (from either provider) the pie shows |
+| **Open DeepSeek Usage on platform.deepseek.com** | Opens the DeepSeek Platform usage page |
+| **Show in Menu Bar ›** | Pick which row (limit, balance or spend) the menu bar shows |
 | **Launch at Login** | Start automatically when you log in |
-| **Sign In to… / Sign Out of…** | Connect or disconnect either account |
+| **Sign In to… / Sign Out of…** | Connect or disconnect any account |
 | **Paste Claude Session Key…** | Manual fallback Claude sign-in (see below) |
 
 ### If web sign-in doesn't work
@@ -101,7 +102,9 @@ Google sign-in sometimes refuses to run inside built-in browsers. You can:
 - use **email login** and type in the code that is emailed to you, or
 - for Claude, use **Paste Session Key…**: in a browser where you're signed in to claude.ai, open Developer Tools → Application/Storage → Cookies → `https://claude.ai` and copy the value of the `sessionKey` cookie.
 
-ChatGPT / Codex has no separate manual-token option: its bearer token is short-lived and is always minted from the ChatGPT web session. If the ChatGPT login page refuses to load, update macOS/WebKit or sign in to ChatGPT in Safari first and retry.
+ChatGPT / Codex and DeepSeek have no separate manual-token option: their sessions are minted by the web app. If a login page refuses to load, update macOS/WebKit or sign in to that provider in Safari first and retry.
+
+DeepSeek's Platform is behind an AWS WAF challenge. The embedded browser solves it automatically; accept the cookie banner, then log in with email/password. Google sign-in may be refused inside embedded browsers.
 
 ## How it works
 
@@ -119,39 +122,49 @@ ChatGPT / Codex
                                    │  ◀─ { accessToken }
                                    └─ GET /backend-api/wham/usage
                                       ◀─ { rate_limit: { primary_window, secondary_window } }
+
+DeepSeek
+  WKWebView ── sign in ──▶ platform.deepseek.com
+             ◀─ localStorage.userToken ─┐
+                                        ├─ GET /api/v0/users/get_user_summary
+                                        │  ◀─ { normal_wallets, bonus_wallets }  (paid + granted credit)
+                                        └─ GET /api/v0/usage/by_api_key/{amount,cost}
+                                           ◀─ daily token + cost buckets (last 30 days)
 ```
 
-- Sign-in uses each provider's own login page in a `WKWebView`. The session cookies stay in the app's own WebKit data store on your Mac.
+- Sign-in uses each provider's own login page in a `WKWebView`. The session cookies stay in the app's own WebKit data store on your Mac. DeepSeek keeps its Platform session in `localStorage` instead of a cookie; the app reads that token from the same web data store and holds it in memory only.
 - Claude usage comes from `https://claude.ai/api/organizations/{org}/usage`, the same endpoint the claude.ai **Settings → Usage** page uses. The parser handles any field with a `utilization` value, so new limit types show up automatically.
 - Codex usage comes from ChatGPT's internal `GET /backend-api/wham/usage` endpoint. The ChatGPT web session cookie is exchanged for a short-lived bearer token via `/api/auth/session`, then the token is sent to that endpoint. The response's window duration determines the label (5-hour, daily, weekly, monthly), so it adapts to Plus/Pro plan differences.
-- Neither endpoint is a documented public API. They are the same private endpoints the web apps use and may change without notice.
+- DeepSeek usage comes from the Platform dashboard's private endpoints: `get_user_summary` for the prepaid/granted wallet balances, and `usage/by_api_key/{amount,cost}` for token and cost buckets. DeepSeek does not publish a quota window, so there is no percentage or reset time to show — the menu bar shows the balance (or the selected spend row) as money.
+- None of these endpoints is a documented public API. They are the same private endpoints the web apps use and may change without notice.
 
 ### Project structure
 
 ```
 Sources/ClaudeUsage/
 ├── main.swift                    # App entry point (menu-bar-only app)
-├── AppDelegate.swift             # Status item, menu, 5-minute timer, both providers
-├── Provider.swift                # Provider metadata + session-cookie detection
+├── AppDelegate.swift             # Status item, menu, 5-minute timer, all providers
+├── Provider.swift                # Provider metadata + session detection
 ├── UsageModels.swift             # Shared usage window/error types
 ├── ClaudeUsageService.swift      # Claude cookies + usage API + parsing
 ├── CodexUsageService.swift       # ChatGPT session token exchange + Codex usage API + parsing
-├── LoginWindowController.swift   # Web sign-in window (either provider)
+├── DeepSeekUsageService.swift    # Platform web token + balance/spend API + parsing
+├── LoginWindowController.swift   # Web sign-in window (any provider)
 └── PieIcon.swift                 # Draws the pie chart icon
 build.sh                          # Builds, signs, installs and updates the .app
 ```
 
 ## Privacy & security
 
-- Your credentials and session cookies **never leave your Mac**. They are only sent to `claude.ai` or `chatgpt.com`.
-- The Codex bearer token is minted from your ChatGPT web session and kept in memory only; it is not written to disk.
+- Your credentials and session cookies **never leave your Mac**. They are only sent to `claude.ai`, `chatgpt.com` or `platform.deepseek.com`.
+- The Codex bearer token and the DeepSeek Platform token are kept in memory only; they are not written to disk. DeepSeek's token is read back from the app's WebKit storage when the app starts.
 - No analytics or telemetry, and no third-party servers.
 - **Sign Out** deletes the provider's cookies and website data.
-- Never commit or share a Claude `sessionKey` or a ChatGPT session cookie. They give full access to your account.
+- Never commit or share a Claude `sessionKey`, a ChatGPT session cookie or a DeepSeek Platform token. They give full access to your account.
 
 ## Disclaimer
 
-This is an **unofficial** project and is not affiliated with Anthropic or OpenAI. It uses undocumented web endpoints that may change or stop working at any time.
+This is an **unofficial** project and is not affiliated with Anthropic, OpenAI or DeepSeek. It uses undocumented web endpoints that may change or stop working at any time.
 
 ## Troubleshooting
 
@@ -162,6 +175,8 @@ This is an **unofficial** project and is not affiliated with Anthropic or OpenAI
 | "Session expired – please sign in again" | The web session expired; sign in again. |
 | "Request blocked by Cloudflare" | Sign in again through the web window to refresh cookies. |
 | Codex shows no data but ChatGPT works in the browser | Make sure the account has Codex access, and sign in through the app's ChatGPT window rather than pasting a token from elsewhere. |
+| DeepSeek shows "Not signed in" after signing in | The Platform token lives in browser storage; sign in again from the menu and leave the window open until it closes by itself. |
+| DeepSeek login shows a cookie banner or WAF check | Accept the banner and wait a moment; the embedded browser solves the challenge automatically. |
 | Launch at Login does nothing | Make sure the app is in `/Applications` (`./build.sh install`). |
 | Icon doesn't appear | The menu bar may be full. Quit some menu bar apps or use a menu bar manager. |
 

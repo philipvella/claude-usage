@@ -9,8 +9,31 @@ struct UsageWindow {
     let utilization: Double   // 0...100
     let resetsAt: Date?
 
+    /// Providers without quota windows (DeepSeek) report money instead of a
+    /// percentage. When `amount` is set the menu bar shows the formatted amount
+    /// and no pie is drawn.
+    var amount: Double? = nil
+    var currency: String? = nil
+    /// Secondary line, e.g. the paid/granted split or a token count.
+    var detail: String? = nil
+
     /// Stable ID stored in UserDefaults when choosing what the menu bar shows.
     var selectionID: String { "\(provider.rawValue):\(key)" }
+
+    var amountText: String? {
+        guard let amount else { return nil }
+        return Self.currencyString(amount, code: currency ?? "USD")
+    }
+
+    static func currencyString(_ value: Double, code: String) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.currencyCode = code
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        return formatter.string(from: NSNumber(value: value)) ?? "\(code) \(String(format: "%.2f", value))"
+    }
 }
 
 enum UsageError: LocalizedError {

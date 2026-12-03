@@ -9,7 +9,7 @@
 # Your settings are not stored inside the app bundle, so they survive both
 # install and update:
 #   ~/Library/Preferences/<bundle-id>.plist   menu bar choice, cached org id
-#   ~/Library/WebKit/<bundle-id>/             Claude and ChatGPT sign-in sessions
+#   ~/Library/WebKit/<bundle-id>/             Claude, ChatGPT and DeepSeek sign-in sessions
 # Only "Sign Out" in the app deletes the sign-in sessions.
 #
 # Environment overrides:

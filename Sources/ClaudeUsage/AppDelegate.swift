@@ -7,8 +7,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let displayKeyDefaults = "menuBarWindowKey"
     private static let defaultSelection = "claude:five_hour"
 
+    /// Shown instead of a pie for providers that report money, not a percentage.
+    private static let amountIcon: NSImage? = {
+        let image = NSImage(systemSymbolName: "creditcard", accessibilityDescription: "Balance")
+        image?.isTemplate = true
+        return image
+    }()
+
     private let claudeService = ClaudeUsageService()
     private let codexService = CodexUsageService()
+    private let deepSeekService = DeepSeekUsageService()
 
     private var statusItem: NSStatusItem!
     private var timer: Timer?
@@ -45,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch provider {
         case .claude: return claudeService
         case .codex: return codexService
+        case .deepseek: return deepSeekService
         }
     }
 
@@ -133,7 +142,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusButton() {
         guard let button = statusItem.button else { return }
         let window = selectedWindow ?? allWindows.first
-        if let window {
+        if let window, let amount = window.amountText {
+            // Balance/spend rows have no limit to fill a pie with.
+            button.image = Self.amountIcon
+            button.title = " \(amount)"
+            button.toolTip = "\(window.provider.shortName) – \(window.label): \(amount)"
+        } else if let window {
             let percent = Int(window.utilization.rounded())
             button.image = PieIcon.image(percent: window.utilization)
             button.title = " \(percent)%"
@@ -264,6 +278,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func usageMenuItem(for window: UsageWindow) -> NSMenuItem {
+        if let amount = window.amountText {
+            let item = NSMenuItem(
+                title: "\(window.label): \(amount)",
+                action: #selector(noop),
+                keyEquivalent: ""
+            )
+            item.image = Self.amountIcon
+            item.target = self
+            if let detail = window.detail {
+                if #available(macOS 14.4, *) {
+                    item.subtitle = detail
+                } else {
+                    item.title += "  ·  \(detail)"
+                }
+            }
+            return item
+        }
+
         let percent = Int(window.utilization.rounded())
         let item = NSMenuItem(title: "\(window.label): \(percent)%", action: nil, keyEquivalent: "")
         item.image = PieIcon.image(percent: window.utilization, size: 14)
@@ -306,9 +338,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func addOpenUsageItems(to menu: NSMenu) {
         for provider in Provider.allCases {
-            let title = provider == .claude
-                ? "Open Claude Usage on claude.ai"
-                : "Open Codex Usage on chatgpt.com"
+            let title: String
+            switch provider {
+            case .claude: title = "Open Claude Usage on claude.ai"
+            case .codex: title = "Open Codex Usage on chatgpt.com"
+            case .deepseek: title = "Open DeepSeek Usage on platform.deepseek.com"
+            }
             let item = NSMenuItem(title: title, action: #selector(openUsagePage(_:)), keyEquivalent: "")
             item.representedObject = provider.rawValue
             item.target = self
@@ -372,6 +407,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginController?.close()
 
         let controller = LoginWindowController(provider: provider, dataStore: service(provider).dataStore)
+        if provider == .deepseek {
+            controller.onToken = { [weak self] token in self?.deepSeekService.acceptToken(token) }
+        }
         controller.onSuccess = { [weak self] in
             guard let self else { return }
             self.errors[provider] = nil
