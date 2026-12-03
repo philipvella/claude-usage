@@ -1,48 +1,15 @@
 import Foundation
 import WebKit
 
-struct UsageWindow {
-    let key: String
-    let label: String
-    let utilization: Double   // 0...100
-    let resetsAt: Date?
-}
-
-struct UsageSnapshot {
-    let windows: [UsageWindow]
-    let fetchedAt: Date
-
-    func window(_ key: String) -> UsageWindow? { windows.first { $0.key == key } }
-}
-
-enum UsageError: LocalizedError {
-    case notSignedIn
-    case unauthorized
-    case blocked
-    case http(Int)
-    case badResponse
-
-    var errorDescription: String? {
-        switch self {
-        case .notSignedIn: return "Not signed in"
-        case .unauthorized: return "Session expired – please sign in again"
-        case .blocked: return "Request blocked by claude.ai (Cloudflare) – try signing in again"
-        case .http(let code): return "HTTP error \(code)"
-        case .badResponse: return "Unexpected response from claude.ai"
-        }
-    }
-}
-
 /// Talks to the same private endpoints the claude.ai web app uses for its
 /// "Usage" settings page, authenticated with the cookies captured at sign-in.
 @MainActor
-final class UsageService {
-    static let userAgent =
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+final class ClaudeUsageService: UsageProviderService {
+    let provider = Provider.claude
+    let dataStore = WKWebsiteDataStore.default()
+
     private static let base = URL(string: "https://claude.ai")!
     private static let orgDefaultsKey = "orgUUID"
-
-    let dataStore = WKWebsiteDataStore.default()
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -56,11 +23,11 @@ final class UsageService {
 
     func claudeCookies() async -> [HTTPCookie] {
         let all = await dataStore.httpCookieStore.allCookies()
-        return all.filter { $0.domain.hasSuffix("claude.ai") }
+        return all.filter { $0.domain.hasSuffix(provider.cookieDomainSuffix) }
     }
 
     func isSignedIn() async -> Bool {
-        await claudeCookies().contains { $0.name == "sessionKey" && !$0.value.isEmpty }
+        provider.hasSessionCookie(await claudeCookies())
     }
 
     func setManualSessionKey(_ key: String) async {
@@ -91,9 +58,9 @@ final class UsageService {
 
     // MARK: Fetching
 
-    func fetch() async throws -> UsageSnapshot {
+    func fetch() async throws -> [UsageWindow] {
         let cookies = await claudeCookies()
-        guard cookies.contains(where: { $0.name == "sessionKey" }) else { throw UsageError.notSignedIn }
+        guard provider.hasSessionCookie(cookies) else { throw UsageError.notSignedIn }
         let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
 
         let orgId = try await resolveOrg(cookies: cookies, cookieHeader: cookieHeader)
@@ -128,7 +95,7 @@ final class UsageService {
     private func get(_ path: String, cookieHeader: String) async throws -> Data {
         var req = URLRequest(url: Self.base.appendingPathComponent(path))
         req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(Browser.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("https://claude.ai/settings/usage", forHTTPHeaderField: "Referer")
         req.setValue("web_claude_ai", forHTTPHeaderField: "anthropic-client-platform")
@@ -156,7 +123,7 @@ final class UsageService {
 
     /// Tolerant parser: picks up every top-level object that has a `utilization`
     /// field (five_hour, seven_day, seven_day_opus, …) so new limits show up automatically.
-    static func parseUsage(_ data: Data) throws -> UsageSnapshot {
+    static func parseUsage(_ data: Data) throws -> [UsageWindow] {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw UsageError.badResponse
         }
@@ -165,10 +132,16 @@ final class UsageService {
             guard let obj = value as? [String: Any],
                   let util = (obj["utilization"] as? NSNumber)?.doubleValue else { continue }
             let resets = (obj["resets_at"] as? String).flatMap(parseDate)
-            windows.append(UsageWindow(key: key, label: label(for: key), utilization: util, resetsAt: resets))
+            windows.append(UsageWindow(
+                provider: .claude,
+                key: key,
+                label: label(for: key),
+                utilization: util,
+                resetsAt: resets
+            ))
         }
         windows.sort { order(of: $0.key) < order(of: $1.key) }
-        return UsageSnapshot(windows: windows, fetchedAt: Date())
+        return windows
     }
 
     static func label(for key: String) -> String {

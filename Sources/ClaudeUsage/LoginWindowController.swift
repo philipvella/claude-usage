@@ -1,22 +1,24 @@
 import AppKit
 import WebKit
 
-/// Shows claude.ai's own login page in a web view. Once the `sessionKey`
-/// cookie appears in the (persistent) cookie store, sign-in is complete.
+/// Shows a provider's own login page in a web view. Once the provider's web
+/// session cookie appears in the (persistent) cookie store, sign-in is complete.
 @MainActor
 final class LoginWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+    private let provider: Provider
     private let webView: WKWebView
     private let dataStore: WKWebsiteDataStore
     private var finished = false
     var onSuccess: (() -> Void)?
     var onClose: (() -> Void)?
 
-    init(dataStore: WKWebsiteDataStore) {
+    init(provider: Provider, dataStore: WKWebsiteDataStore) {
+        self.provider = provider
         self.dataStore = dataStore
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 720), configuration: config)
-        webView.customUserAgent = UsageService.userAgent
+        webView.customUserAgent = Browser.userAgent
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 720),
@@ -24,7 +26,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate, WKNavig
             backing: .buffered,
             defer: false
         )
-        window.title = "Sign in to Claude"
+        window.title = "Sign in to \(provider.displayName)"
         window.contentView = webView
         window.center()
         window.isReleasedWhenClosed = false
@@ -39,7 +41,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate, WKNavig
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func start() {
-        webView.load(URLRequest(url: URL(string: "https://claude.ai/login")!))
+        webView.load(URLRequest(url: provider.loginURL))
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -49,8 +51,7 @@ final class LoginWindowController: NSWindowController, NSWindowDelegate, WKNavig
         guard !finished else { return }
         Task { @MainActor in
             let cookies = await dataStore.httpCookieStore.allCookies()
-            let hasSession = cookies.contains { $0.domain.hasSuffix("claude.ai") && $0.name == "sessionKey" && !$0.value.isEmpty }
-            guard hasSession, !finished else { return }
+            guard provider.hasSessionCookie(cookies), !finished else { return }
             finished = true
             dataStore.httpCookieStore.remove(self)
             window?.close()

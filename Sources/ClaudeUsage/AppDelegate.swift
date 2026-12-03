@@ -5,19 +5,47 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let refreshInterval: TimeInterval = 5 * 60
     private static let displayKeyDefaults = "menuBarWindowKey"
+    private static let defaultSelection = "claude:five_hour"
 
-    private let service = UsageService()
+    private let claudeService = ClaudeUsageService()
+    private let codexService = CodexUsageService()
+
     private var statusItem: NSStatusItem!
     private var timer: Timer?
     private var loginController: LoginWindowController?
+    private var loginProvider: Provider?
 
-    private var snapshot: UsageSnapshot?
-    private var lastError: Error?
-    private var isRefreshing = false
+    private var windows: [Provider: [UsageWindow]] = [:]
+    private var errors: [Provider: Error] = [:]
+    private var signedIn: [Provider: Bool] = [:]
+    private var refreshing: Set<Provider> = []
+    private var lastUpdated: Date?
 
-    private var displayKey: String {
-        get { UserDefaults.standard.string(forKey: Self.displayKeyDefaults) ?? "five_hour" }
+    private var displaySelection: String {
+        get {
+            let raw = UserDefaults.standard.string(forKey: Self.displayKeyDefaults) ?? Self.defaultSelection
+            // Older versions stored just "five_hour" (Claude only).
+            return raw.contains(":") ? raw : "claude:\(raw)"
+        }
         set { UserDefaults.standard.set(newValue, forKey: Self.displayKeyDefaults) }
+    }
+
+    private var allWindows: [UsageWindow] {
+        Provider.allCases.flatMap { windows[$0] ?? [] }
+    }
+
+    private var selectedWindow: UsageWindow? {
+        let selection = displaySelection
+        return allWindows.first { $0.selectionID == selection }
+    }
+
+    private var isRefreshing: Bool { !refreshing.isEmpty }
+
+    private func service(_ provider: Provider) -> any UsageProviderService {
+        switch provider {
+        case .claude: return claudeService
+        case .codex: return codexService
+        }
     }
 
     // MARK: Lifecycle
@@ -45,11 +73,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         Task {
-            if await service.isSignedIn() {
+            for provider in Provider.allCases {
+                signedIn[provider] = await service(provider).isSignedIn()
+            }
+            if signedIn.values.contains(true) {
                 refresh()
             } else {
-                showLogin()
+                // Keep the original first-run behaviour: offer the Claude login.
+                // ChatGPT / Codex can be connected from the menu at any time.
+                showLogin(for: .claude)
             }
+            updateStatusButton()
         }
     }
 
@@ -58,38 +92,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func refreshNow() { refresh() }
 
     private func refresh() {
-        guard !isRefreshing else { return }
-        isRefreshing = true
+        for provider in Provider.allCases {
+            refresh(provider)
+        }
+    }
+
+    private func refresh(_ provider: Provider) {
+        guard !refreshing.contains(provider) else { return }
+        refreshing.insert(provider)
         updateStatusButton()
+
         Task {
-            defer {
-                isRefreshing = false
-                updateStatusButton()
-            }
             do {
-                snapshot = try await service.fetch()
-                lastError = nil
+                windows[provider] = try await service(provider).fetch()
+                errors[provider] = nil
+                signedIn[provider] = true
             } catch {
-                lastError = error
-                if case UsageError.notSignedIn = error { snapshot = nil }
-                if case UsageError.unauthorized = error { snapshot = nil }
+                errors[provider] = error
+                if let usageError = error as? UsageError {
+                    switch usageError {
+                    case .notSignedIn, .unauthorized:
+                        signedIn[provider] = false
+                        windows[provider] = nil
+                    default:
+                        signedIn[provider] = await service(provider).isSignedIn()
+                    }
+                } else {
+                    signedIn[provider] = await service(provider).isSignedIn()
+                }
             }
+
+            refreshing.remove(provider)
+            if refreshing.isEmpty, !allWindows.isEmpty {
+                lastUpdated = Date()
+            }
+            updateStatusButton()
         }
     }
 
     private func updateStatusButton() {
         guard let button = statusItem.button else { return }
-        let window = snapshot?.window(displayKey) ?? snapshot?.windows.first
+        let window = selectedWindow ?? allWindows.first
         if let window {
+            let percent = Int(window.utilization.rounded())
             button.image = PieIcon.image(percent: window.utilization)
-            button.title = " \(Int(window.utilization.rounded()))%"
-            button.toolTip = "Claude – \(window.label): \(Int(window.utilization.rounded()))%"
+            button.title = " \(percent)%"
+            button.toolTip = "\(window.provider.shortName) – \(window.label): \(percent)%"
         } else {
             button.image = PieIcon.image(percent: nil)
-            button.title = lastError != nil ? " !" : ""
-            button.toolTip = lastError?.localizedDescription ?? "Claude usage"
+            button.title = errors.isEmpty ? "" : " !"
+            button.toolTip = statusTooltip
         }
-        button.appearsDisabled = isRefreshing && snapshot == nil
+        button.appearsDisabled = isRefreshing && allWindows.isEmpty
+    }
+
+    private var statusTooltip: String {
+        for provider in Provider.allCases {
+            if let error = errors[provider] {
+                return "\(provider.shortName): \(error.localizedDescription)"
+            }
+        }
+        return isRefreshing ? "Refreshing…" : "Usage"
     }
 
     // MARK: Menu
@@ -97,57 +160,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        if let snapshot, !snapshot.windows.isEmpty {
-            for w in snapshot.windows {
-                let pct = Int(w.utilization.rounded())
-                let item = NSMenuItem(title: "\(w.label): \(pct)%", action: nil, keyEquivalent: "")
-                item.image = PieIcon.image(percent: w.utilization, size: 14)
-                if let reset = w.resetsAt {
-                    let text = "Resets \(Self.relative(reset))"
-                    if #available(macOS 14.4, *) {
-                        item.subtitle = text
-                    } else {
-                        item.title += "  ·  \(text)"
-                    }
-                }
-                item.isEnabled = true
-                item.target = self
-                item.action = #selector(noop)
-                menu.addItem(item)
-            }
-            menu.addItem(.separator())
-            let updated = NSMenuItem(title: "Updated \(Self.relative(snapshot.fetchedAt))", action: nil, keyEquivalent: "")
-            updated.isEnabled = false
-            menu.addItem(updated)
-        } else if lastError == nil {
-            let item = NSMenuItem(title: isRefreshing ? "Loading…" : "No data yet", action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        }
+        addUsageSections(to: menu)
 
-        if let lastError {
-            let item = NSMenuItem(title: "⚠︎ \(lastError.localizedDescription)", action: nil, keyEquivalent: "")
+        if let lastUpdated {
+            let item = NSMenuItem(title: "Updated \(Self.relative(lastUpdated))", action: nil, keyEquivalent: "")
             item.isEnabled = false
             menu.addItem(item)
         }
 
         menu.addItem(.separator())
-        menu.addItem(withTitle: isRefreshing ? "Refreshing…" : "Refresh Now", action: #selector(refreshNow), keyEquivalent: "r").target = self
-        menu.addItem(withTitle: "Open Usage on claude.ai", action: #selector(openUsagePage), keyEquivalent: "").target = self
+        menu.addItem(
+            withTitle: isRefreshing ? "Refreshing…" : "Refresh Now",
+            action: #selector(refreshNow),
+            keyEquivalent: "r"
+        ).target = self
 
-        // Which limit drives the menu bar pie.
-        if let snapshot, snapshot.windows.count > 1 {
-            let sub = NSMenu()
-            for w in snapshot.windows {
-                let item = NSMenuItem(title: w.label, action: #selector(selectDisplayWindow(_:)), keyEquivalent: "")
-                item.representedObject = w.key
-                item.state = (w.key == displayKey) ? .on : .off
-                item.target = self
-                sub.addItem(item)
-            }
-            let parent = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
-            parent.submenu = sub
-            menu.addItem(parent)
+        addOpenUsageItems(to: menu)
+
+        if allWindows.count > 1 {
+            addDisplayMenu(to: menu)
         }
 
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
@@ -156,23 +187,165 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(login)
 
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Sign In…", action: #selector(signInAgain), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Paste Session Key…", action: #selector(pasteSessionKey), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Sign Out", action: #selector(signOut), keyEquivalent: "").target = self
+
+        for provider in Provider.allCases where signedIn[provider] != true {
+            let item = NSMenuItem(
+                title: "Sign In to \(provider.displayName)…",
+                action: #selector(signInProvider(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = provider.rawValue
+            item.target = self
+            menu.addItem(item)
+        }
+
+        for provider in Provider.allCases where signedIn[provider] == true {
+            let item = NSMenuItem(
+                title: "Sign Out of \(provider.displayName)",
+                action: #selector(signOutProvider(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = provider.rawValue
+            item.target = self
+            menu.addItem(item)
+        }
+
+        if signedIn[.claude] != true {
+            menu.addItem(
+                withTitle: "Paste Claude Session Key…",
+                action: #selector(pasteSessionKey),
+                keyEquivalent: ""
+            ).target = self
+        }
+
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Claude Usage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    private func addUsageSections(to menu: NSMenu) {
+        for (index, provider) in Provider.allCases.enumerated() {
+            if index > 0 { menu.addItem(.separator()) }
+
+            let header = NSMenuItem(title: provider.displayName, action: nil, keyEquivalent: "")
+            header.attributedTitle = NSAttributedString(
+                string: provider.displayName,
+                attributes: [
+                    .font: NSFont.boldSystemFont(ofSize: NSFont.smallSystemFontSize),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]
+            )
+            header.isEnabled = false
+            menu.addItem(header)
+
+            let providerWindows = windows[provider] ?? []
+            if !providerWindows.isEmpty {
+                for window in providerWindows {
+                    menu.addItem(usageMenuItem(for: window))
+                }
+                if let error = errors[provider], signInPrompt(for: error) == nil {
+                    menu.addItem(errorMenuItem(for: error))
+                }
+            } else if let error = errors[provider] {
+                if let prompt = signInPrompt(for: error) {
+                    menu.addItem(signInMenuItem(for: provider, title: prompt))
+                } else {
+                    menu.addItem(errorMenuItem(for: error))
+                }
+            } else {
+                let item = NSMenuItem(
+                    title: isRefreshing ? "Loading…" : "No data yet",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                menu.addItem(item)
+            }
+        }
+    }
+
+    private func usageMenuItem(for window: UsageWindow) -> NSMenuItem {
+        let percent = Int(window.utilization.rounded())
+        let item = NSMenuItem(title: "\(window.label): \(percent)%", action: nil, keyEquivalent: "")
+        item.image = PieIcon.image(percent: window.utilization, size: 14)
+        if let reset = window.resetsAt {
+            let text = "Resets \(Self.relative(reset))"
+            if #available(macOS 14.4, *) {
+                item.subtitle = text
+            } else {
+                item.title += "  ·  \(text)"
+            }
+        }
+        item.isEnabled = true
+        item.target = self
+        item.action = #selector(noop)
+        return item
+    }
+
+    private func errorMenuItem(for error: Error) -> NSMenuItem {
+        let item = NSMenuItem(title: "⚠︎ \(error.localizedDescription)", action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    private func signInMenuItem(for provider: Provider, title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(signInProvider(_:)), keyEquivalent: "")
+        item.representedObject = provider.rawValue
+        item.target = self
+        return item
+    }
+
+    /// A clickable sign-in prompt for errors that re-authentication fixes.
+    private func signInPrompt(for error: Error) -> String? {
+        guard let usageError = error as? UsageError else { return nil }
+        switch usageError {
+        case .notSignedIn: return "Not signed in — Sign In…"
+        case .unauthorized: return "Session expired — Sign In…"
+        default: return nil
+        }
+    }
+
+    private func addOpenUsageItems(to menu: NSMenu) {
+        for provider in Provider.allCases {
+            let title = provider == .claude
+                ? "Open Claude Usage on claude.ai"
+                : "Open Codex Usage on chatgpt.com"
+            let item = NSMenuItem(title: title, action: #selector(openUsagePage(_:)), keyEquivalent: "")
+            item.representedObject = provider.rawValue
+            item.target = self
+            menu.addItem(item)
+        }
+    }
+
+    private func addDisplayMenu(to menu: NSMenu) {
+        let submenu = NSMenu()
+        for window in allWindows {
+            let item = NSMenuItem(
+                title: "\(window.provider.shortName) – \(window.label)",
+                action: #selector(selectDisplayWindow(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = window.selectionID
+            item.state = window.selectionID == displaySelection ? .on : .off
+            item.target = self
+            submenu.addItem(item)
+        }
+        let parent = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        menu.addItem(parent)
     }
 
     @objc private func noop() {}
 
     @objc private func selectDisplayWindow(_ sender: NSMenuItem) {
-        guard let key = sender.representedObject as? String else { return }
-        displayKey = key
+        guard let selection = sender.representedObject as? String else { return }
+        displaySelection = selection
         updateStatusButton()
     }
 
-    @objc private func openUsagePage() {
-        NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!)
+    @objc private func openUsagePage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let provider = Provider(rawValue: raw) else { return }
+        NSWorkspace.shared.open(provider.usagePageURL)
     }
 
     @objc private func toggleLaunchAtLogin() {
@@ -190,31 +363,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Auth
 
-    private func showLogin() {
-        if let loginController {
+    private func showLogin(for provider: Provider) {
+        if let loginController, loginProvider == provider {
             loginController.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let controller = LoginWindowController(dataStore: service.dataStore)
+        loginController?.close()
+
+        let controller = LoginWindowController(provider: provider, dataStore: service(provider).dataStore)
         controller.onSuccess = { [weak self] in
-            self?.lastError = nil
-            self?.refresh()
+            guard let self else { return }
+            self.errors[provider] = nil
+            self.signedIn[provider] = true
+            self.refresh(provider)
         }
-        controller.onClose = { [weak self] in
-            self?.loginController = nil
+        controller.onClose = { [weak self, weak controller] in
+            guard let self, let controller, self.loginController === controller else { return }
+            self.loginController = nil
+            self.loginProvider = nil
         }
         loginController = controller
+        loginProvider = provider
         controller.start()
     }
 
-    @objc private func signInAgain() { showLogin() }
+    @objc private func signInProvider(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let provider = Provider(rawValue: raw) else { return }
+        showLogin(for: provider)
+    }
 
-    @objc private func signOut() {
+    @objc private func signOutProvider(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let provider = Provider(rawValue: raw) else { return }
         Task {
-            await service.signOut()
-            snapshot = nil
-            lastError = UsageError.notSignedIn
+            await service(provider).signOut()
+            windows[provider] = nil
+            errors[provider] = UsageError.notSignedIn
+            signedIn[provider] = false
+            if allWindows.isEmpty { lastUpdated = nil }
             updateStatusButton()
         }
     }
@@ -234,9 +422,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let key = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
         Task {
-            await service.setManualSessionKey(key)
-            lastError = nil
-            refresh()
+            await claudeService.setManualSessionKey(key)
+            errors[.claude] = nil
+            signedIn[.claude] = true
+            refresh(.claude)
         }
     }
 
