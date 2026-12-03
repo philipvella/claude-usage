@@ -10,10 +10,13 @@ struct UsageWindow {
     let resetsAt: Date?
 
     /// Providers without quota windows (DeepSeek) report money instead of a
-    /// percentage. When `amount` is set the menu bar shows the formatted amount
-    /// and no pie is drawn.
+    /// percentage. When `amount` is set the menu bar shows the formatted amount.
     var amount: Double? = nil
     var currency: String? = nil
+    /// Optional 0...100 slice for a money row. DeepSeek has no quota, so its
+    /// balance row derives this from recent spend to keep the pie meaningful.
+    /// `utilization` remains the provider's real quota percentage.
+    var piePercent: Double? = nil
     /// Secondary line, e.g. the paid/granted split or a token count.
     var detail: String? = nil
 

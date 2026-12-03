@@ -143,10 +143,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         let window = selectedWindow ?? allWindows.first
         if let window, let amount = window.amountText {
-            // Balance/spend rows have no limit to fill a pie with.
-            button.image = Self.amountIcon
+            // Money rows show the amount; the balance row also gets a pie
+            // derived from how much of the last 30 days' credit was used.
+            button.image = window.piePercent.map { PieIcon.image(percent: $0) } ?? Self.amountIcon
             button.title = " \(amount)"
-            button.toolTip = "\(window.provider.shortName) – \(window.label): \(amount)"
+            if let percent = window.piePercent.map({ Int($0.rounded()) }) {
+                button.toolTip = "\(window.provider.shortName) – \(window.label): \(amount) "
+                    + "(\(percent)% of last 30 days' credit used)"
+            } else {
+                button.toolTip = "\(window.provider.shortName) – \(window.label): \(amount)"
+            }
         } else if let window {
             let percent = Int(window.utilization.rounded())
             button.image = PieIcon.image(percent: window.utilization)
@@ -284,13 +290,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 action: #selector(noop),
                 keyEquivalent: ""
             )
-            item.image = Self.amountIcon
+            item.image = window.piePercent.map { PieIcon.image(percent: $0, size: 14) } ?? Self.amountIcon
             item.target = self
+
+            var details: [String] = []
+            if let percent = window.piePercent.map({ Int($0.rounded()) }) {
+                details.append("\(percent)% credit used (30d)")
+            }
             if let detail = window.detail {
+                details.append(detail)
+            }
+            if !details.isEmpty {
+                let text = details.joined(separator: " · ")
                 if #available(macOS 14.4, *) {
-                    item.subtitle = detail
+                    item.subtitle = text
                 } else {
-                    item.title += "  ·  \(detail)"
+                    item.title += "  ·  \(text)"
                 }
             }
             return item

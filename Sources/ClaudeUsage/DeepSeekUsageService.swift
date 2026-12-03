@@ -85,7 +85,22 @@ final class DeepSeekUsageService: UsageProviderService {
         let balance = try await fetchBalance(token: token)
         var windows = [balance]
         do {
-            windows.append(contentsOf: try await fetchSpend(token: token, fallbackCurrency: balance.currency))
+            let spend = try await fetchSpend(token: token, fallbackCurrency: balance.currency)
+            windows.append(contentsOf: spend)
+
+            // DeepSeek has no quota, so the pie is derived: of the credit
+            // available over the last 30 days (what was spent plus what is
+            // left), how much has been used? Use the same gauge on every
+            // DeepSeek row so whichever row is pinned to the menu bar keeps
+            // the pie.
+            if let period = spend.first(where: { $0.key == "last_30_days" }),
+               let spent = period.amount,
+               period.currency == balance.currency,
+               let used = Self.creditUsedPercent(balance: balance.amount ?? 0, spent: spent) {
+                for index in windows.indices {
+                    windows[index].piePercent = used
+                }
+            }
         } catch UsageError.unauthorized {
             throw UsageError.unauthorized
         } catch {
@@ -93,6 +108,19 @@ final class DeepSeekUsageService: UsageProviderService {
             // may legitimately be unavailable on some accounts.
         }
         return windows
+    }
+
+    /// Estimates how much of the last 30 days' credit has been used. The
+    /// denominator assumes the balance at the start of the period was the
+    /// current balance plus what has been spent since; top-ups can make this
+    /// an over-estimate of the starting credit and an under-estimate of usage.
+    static func creditUsedPercent(balance: Double, spent: Double) -> Double? {
+        guard spent > 0 || balance > 0 else { return nil }
+        guard balance > 0 else { return 100 }
+        guard spent > 0 else { return 0 }
+        let total = balance + spent
+        guard total > 0 else { return nil }
+        return min(max(spent / total * 100, 0), 100)
     }
 
     // MARK: Balance
